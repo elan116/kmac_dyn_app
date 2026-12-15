@@ -339,11 +339,8 @@ class kmac_scoreboard extends cip_base_scoreboard #(.CFG_T(kmac_env_cfg),
                  (`KMAC_APP_VALID_TRANS(AppKeymgr) ||
                   `KMAC_APP_VALID_TRANS(AppLc) ||
                   `KMAC_APP_VALID_TRANS(AppRom)));
-            in_kmac_app = 1;
             sha3_idle = 0;
             sha3_absorb = 1;
-
-            `uvm_info(`gfn, "Raised in_kmac_app and sha3_absorb. Dropped sha3_idle.", UVM_HIGH)
 
             // we need to choose the correct application interface
             if (`KMAC_APP_VALID_TRANS(AppKeymgr)) begin
@@ -360,6 +357,8 @@ class kmac_scoreboard extends cip_base_scoreboard #(.CFG_T(kmac_env_cfg),
               `uvm_fatal(get_full_name(),
                          "Cannot start KMAC app for OTBN (no support for dynamic apps yet)")
             end
+            in_kmac_app = 1;
+            `uvm_info(`gfn, "Raised in_kmac_app and sha3_absorb. Dropped sha3_idle.", UVM_HIGH)
 
             // sample sideload-related coverage
             if (cfg.en_cov) begin
@@ -451,16 +450,25 @@ class kmac_scoreboard extends cip_base_scoreboard #(.CFG_T(kmac_env_cfg),
                 app_st = StAppWait;
               end
               StAppWait: begin
-                if (keccak_complete_cycle) begin
-                  app_st = StAppPushDigest;
+                if (cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_valid) begin
+                  sha3_absorb = 0;
+                  if (cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_ready) begin
+                    app_st = StAppFinish;
+                  end else begin
+                    app_st = StAppPushDigest;
+                  end
                 end
               end
               StAppPushDigest: begin
-                app_st = StAppFinish;
+                if (cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_valid &&
+                    cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_ready) begin
+                  app_st = StAppFinish;
+                end
               end
               StAppFinish: begin
                 app_st = StIdle;
                 app_fsm_active = 0;
+                sha3_idle = 1;
               end
               StSw: begin
                 app_mux_sel = SelSw;
@@ -523,21 +531,17 @@ class kmac_scoreboard extends cip_base_scoreboard #(.CFG_T(kmac_env_cfg),
       m_app_req_fifos[app_index].get(item);
 
       // An item should only arrive when the currently selected app is app_index.
-      //
-      // TODO: The first req for a packet will race against the monitor code that is in this file as
-      // detect_kmac_app_start. That task should be folded into this one.
-      //
-      // As a stop-gap solution, we have a tiny delay here to ensure that detect_kmac_app_start has
-      // run.
-      #1ps;
-
-      if (! (in_kmac_app && (app_mode == app_index))) begin
-        `uvm_error(get_full_name(),
-                   $sformatf("Saw request be handled for app %0d when that app was not selected.",
-                             app_index))
-      end
-
-      m_part_way_through_req = !item.m_last;
+      `DV_SPINWAIT_EXIT(
+          wait(in_kmac_app);
+          if (app_mode != app_index) begin
+            `uvm_error(get_full_name(),
+                       $sformatf("Saw request be handled for app %0d when that app was not selected.",
+                                 app_index))
+          end
+          m_part_way_through_req = !item.m_last;
+          ,
+          wait(cfg.under_reset);
+      )
     end
   endtask
 
@@ -630,10 +634,10 @@ class kmac_scoreboard extends cip_base_scoreboard #(.CFG_T(kmac_env_cfg),
               if (do_check_digest) check_digest();
             end
 
+            wait(app_st == StIdle);
             in_kmac_app = 0;
             sha3_squeeze = 0;
             sha3_absorb = 0;
-            sha3_idle = 1;
             clear_state();
           end
         join_any

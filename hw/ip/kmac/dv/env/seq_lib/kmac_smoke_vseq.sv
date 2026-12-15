@@ -232,7 +232,13 @@ class kmac_smoke_vseq extends kmac_base_vseq;
         end else begin
           // Wait until the KMAC engine has completely finished
           `uvm_info(`gfn, "waiting for kmac_app operation to finish", UVM_HIGH)
-          wait (cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_valid || !cfg.clk_rst_vif.rst_n);
+          `DV_SPINWAIT_EXIT(
+              @(cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb iff
+                (cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_valid &&
+                 cfg.m_kmac_app_agent_cfg[app_mode].vif.mon_cb.rsp_ready));
+              ,
+              wait(!cfg.clk_rst_vif.rst_n);
+          )
           if (is_in_reset()) begin
             drop_sideload_key(sideload_seq);
             return;
